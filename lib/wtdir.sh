@@ -50,3 +50,21 @@ find_webtorrent_module() {
         d="$(dirname "$d")"
     done
 }
+
+# print the node that webtorrent itself runs on: the interpreter in its
+# shebang (Homebrew pins one, which can differ from the `node` on PATH), else
+# plain `node` for env shebangs, shell wrappers, or a missing webtorrent.
+find_webtorrent_node() {
+    local bin real line=""
+    bin="$(command -v webtorrent 2>/dev/null || true)"
+    if [ -n "$bin" ]; then
+        real="$(sail_resolve_path "$bin" 2>/dev/null || printf '%s' "$bin")"
+        IFS= read -r line <"$real" 2>/dev/null || true
+    fi
+    case "$line" in
+        '#!'/*/node)
+            line="${line#??}"
+            if [ -x "$line" ]; then printf '%s' "$line"; return 0; fi ;;
+    esac
+    printf 'node'
+}

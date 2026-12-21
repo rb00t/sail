@@ -710,6 +710,9 @@ print(json.dumps({"announce": announce, "torrentPort": ports[0], "dhtPort": port
 # SAIL_WTMOD overrides; otherwise walk up from the webtorrent binary.
 WTMOD="${SAIL_WTMOD:-}"
 [ -n "$WTMOD" ] || WTMOD="$(find_webtorrent_module)"
+# run wt.js on webtorrent's own node, which may not be the one on PATH
+# shellcheck disable=SC2034  # read by lib/torrent.sh
+NODE_BIN="$(find_webtorrent_node)"
 
 # repair a known-broken webtorrent before first use: 2.8.5 (what
 # webtorrent-cli 6.x installs) crashes on every torrent add when its

@@ -7,6 +7,7 @@
 #
 # Everything long-running runs as a background child whose pid is kept in a
 # global (WPID/WT_PID/RENDER_PID) so bin/sail's EXIT trap can tear it down.
+# NODE_BIN is the node that runs wt.js (see find_webtorrent_node).
 
 # ---- metadata -------------------------------------------------------------
 
@@ -15,7 +16,7 @@
 #   (empty on failure). files.tsv is the success signal: wt.js writes it last
 #   via rename, so a killed attempt can never look like a complete one.
 sail_read_meta() {
-    local magnet="$1" meta_try i wait_s
+    local magnet="$1" meta_try i wait_s timed_out rc why=""
     META=""
     wait_s="${SAIL_META_WAIT:-300}"
     case "$wait_s" in ''|*[!0-9]*) wait_s=300 ;; esac
@@ -23,18 +24,20 @@ sail_read_meta() {
     printf '  reading torrent info '
     if [ -n "$WTMOD" ]; then
         for meta_try in 1 2; do
-            node "$LIB_DIR/wt.js" "$WTMOD" meta "$magnet" "$WORK" \
+            "${NODE_BIN:-node}" "$LIB_DIR/wt.js" "$WTMOD" meta "$magnet" "$WORK" \
                 >"$WORK/meta.log" 2>&1 &
             WPID=$!
-            i=0
+            i=0 timed_out=0 rc=0
             while kill -0 "$WPID" 2>/dev/null; do
-                [ "$i" -ge $((wait_s * 2)) ] && break
+                if [ "$i" -ge $((wait_s * 2)) ]; then timed_out=1; break; fi
                 if [ -t 1 ]; then
                     printf '%s%s%s\b' "$CYN" "${SPIN[$((i % 10))]}" "$RST"
                 fi
                 i=$((i + 1)); sleep 0.5
             done
             stop_pid "$WPID"
+            # 2>/dev/null hides bash's own "Abort trap" job notice
+            { wait "$WPID" || rc=$?; } 2>/dev/null
             WPID=""
             if [ -t 1 ]; then printf '\r\033[K'; fi
             if [ -s "$WORK/files.tsv" ]; then
@@ -42,12 +45,24 @@ sail_read_meta() {
                 break
             fi
             META=""
+            # exited by itself with an error: a broken node or a bad torrent,
+            # not a quiet swarm, so say what happened and don't retry
+            if [ "$timed_out" = 0 ] && [ "$rc" != 0 ]; then
+                why="$(grep -m1 -iE 'error|fatal|not loaded|cannot' "$WORK/meta.log" \
+                    || tail -1 "$WORK/meta.log")"
+                why="${why:-exit status $rc}"
+                break
+            fi
             if [ "$meta_try" != 2 ] && [ -t 1 ]; then
                 printf '  %sno peers yet — retrying%s ' "$DIM" "$RST"
             fi
         done
     fi
     printf '\n'
+    if [ -n "$why" ]; then
+        printf '  %scouldn'"'"'t run the torrent reader: %s%s\n' \
+            "$YLW" "$(printf '%s' "$why" | cut -c1-200)" "$RST"
+    fi
     if [ -z "$META" ] && [ "${SAIL_DEBUG:-0}" = 1 ] && [ -s "$WORK/meta.log" ]; then
         printf '  %smeta debug:%s\n' "$DIM" "$RST" >&2
         sed 's/^/    /' "$WORK/meta.log" >&2
@@ -343,7 +358,7 @@ sail_stream() {
     infohash="${meta##*/}"
     infohash="${infohash%.torrent}"
     urlpath="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$vid_path")"
-    node "$LIB_DIR/wt.js" "$WTMOD" serve "$meta" "$WORK/stream" \
+    "${NODE_BIN:-node}" "$LIB_DIR/wt.js" "$WTMOD" serve "$meta" "$WORK/stream" \
         "$serve_sel" "$OPTS_JSON" 0 >"$WORK/wt.log" 2>&1 &
     WT_PID=$!
     # the runner prints PORT=<n> once listening (falls back to any free port
@@ -451,7 +466,7 @@ sail_download() {
     printf '  downloading %s%d file%s%s to %s%s%s\n\n' \
         "$BLD" "$N_SEL" "$([ "$N_SEL" = 1 ] || printf s)" "$RST" "$CYN" "$dir" "$RST"
     SECONDS=0
-    node "$LIB_DIR/wt.js" "$WTMOD" get "$meta" "$dir" \
+    "${NODE_BIN:-node}" "$LIB_DIR/wt.js" "$WTMOD" get "$meta" "$dir" \
         "$SEL_IDXS" "$OPTS_JSON" >"$WORK/wt.log" 2>&1 &
     WT_PID=$!
     render_status "DOWNLOADING" "$N_SEL file$([ "$N_SEL" = 1 ] || printf s) to $dir" "$title" &

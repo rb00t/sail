@@ -45,8 +45,9 @@ while [ "$d" != "/" ] && [ -d "$d" ]; do
     fi
     d="$(dirname "$d")"
 done
-if [ -n "$U8" ] && command -v node >/dev/null 2>&1; then
-    node --input-type=module -e "
+NODE_BIN="$(find_webtorrent_node)"
+if [ -n "$U8" ] && command -v "$NODE_BIN" >/dev/null 2>&1; then
+    "$NODE_BIN" --input-type=module -e "
 import * as u8 from 'file://$U8/dist/src/node.js'
 try { u8.arr2hex('00') } catch (e) { process.exit(1) }
 " >/dev/null 2>&1 && exit 0
