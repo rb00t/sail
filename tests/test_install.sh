@@ -47,7 +47,7 @@ else
     fail "dry run: rc=$RC out=[$(tr '\n' ' ' < "$W/dry")]"
 fi
 if grep -q 'would install fzf' "$W/dry" \
-   && grep -q 'would install webtorrent-cli' "$W/dry" \
+   && grep -q 'would install webtorrent-cli with npm' "$W/dry" \
    && grep -q 'would install bin/ and lib/' "$W/dry"; then
     ok "dry run reports the dependency and package steps"
 else
@@ -63,6 +63,48 @@ if cmp -s "$W/home/.zshrc" "$W/zshrc.before"; then
     ok "dry run left the startup file alone"
 else
     fail "dry run modified ~/.zshrc"
+fi
+
+# --- the webtorrent step, with npm, node and brew stood in ------------------
+mkdir -p "$W/npm/bin" "$W/npm/root/webtorrent-cli/node_modules/node-datachannel"
+cat > "$W/npm/bin/npm" <<'EOF'
+#!/bin/sh
+[ "$1" = root ] && { echo "$NPM_ROOT"; exit 0; }
+echo "npm $* [$(basename "$PWD")]" >> "$LOG"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$W/npm/bin/node"
+# shellcheck disable=SC2016  # the stub body expands when the stub runs
+printf '#!/bin/sh\necho "brew $*" >> "$LOG"\nexit 1\n' > "$W/npm/bin/brew"
+chmod +x "$W/npm/bin/"*
+
+run_step() {  # runs install.sh's install_webtorrent; commands land in $W/log
+    : > "$W/log"
+    LOG="$W/log" NPM_ROOT="$W/npm/root" PATH="$W/npm/bin:/usr/bin:/bin" bash -c '
+        set -euo pipefail
+        DRY_RUN=0
+        say() { :; }
+        err() { echo "$*" >&2; exit 1; }
+        install_formula() { brew install "$1"; }
+        eval "$(awk "/^install_webtorrent/ { on = 1 } on; on && /^}/ { exit }" install.sh)"
+        install_webtorrent
+    ' >"$W/step.out" 2>&1
+}
+
+run_step || true
+if grep -q '^npm install -g --ignore-scripts webtorrent-cli ' "$W/log" \
+   && grep -q '^npm run install \[node-datachannel\]$' "$W/log" \
+   && ! grep -q '^brew' "$W/log"; then
+    ok "installs from npm and builds node-datachannel"
+else
+    fail "webtorrent step ran: [$(tr '\n' '|' < "$W/log")]"
+fi
+
+printf '#!/bin/sh\nexit 0\n' > "$W/npm/bin/webtorrent"
+chmod +x "$W/npm/bin/webtorrent"
+if run_step && [ ! -s "$W/log" ]; then
+    ok "a working webtorrent is left alone"
+else
+    fail "working webtorrent: ran [$(tr '\n' '|' < "$W/log")]"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

@@ -28,7 +28,7 @@ for arg in "$@"; do
         --dry-run) DRY_RUN=1 ;;
         -h|--help)
             cat <<'EOF'
-sail installer — installs Homebrew deps, the sail command, and completions.
+sail installer — installs the dependencies, the sail command, and completions.
 
 Usage: bash install.sh [--dry-run]
 
@@ -113,6 +113,27 @@ install_formula() {  # $1 = brew formula
     brew list "$1" >/dev/null 2>&1 || brew install "$1"
 }
 
+# webtorrent-cli comes from npm: Homebrew disabled its formula on 2026-10-28.
+# --ignore-scripts is required because webtorrent's ip-set dependency has a
+# preinstall that refuses npm. It also skips the one native build that
+# webtorrent can't load without (node-datachannel), so run that script alone.
+install_webtorrent() {
+    if [ "$DRY_RUN" = 1 ]; then
+        say "[dry-run] would install webtorrent-cli with npm (if missing)"
+        return 0
+    fi
+    # run it, don't just look it up: a half-installed copy is on PATH too
+    webtorrent --version >/dev/null 2>&1 && return 0
+    command -v npm >/dev/null 2>&1 || install_formula node
+    node -e 'process.exit(parseInt(process.versions.node, 10) >= 20 ? 0 : 1)' \
+        || err "webtorrent-cli needs Node 20 or newer — upgrade node and re-run."
+    npm install -g --ignore-scripts webtorrent-cli \
+        || err "npm could not install webtorrent-cli (if an old Homebrew copy is in the way: brew uninstall webtorrent-cli)."
+    ( cd "$(npm root -g)/webtorrent-cli/node_modules/node-datachannel" \
+        && npm run install ) \
+        || err "could not build node-datachannel for webtorrent-cli."
+}
+
 # ---- Homebrew ------------------------------------------------------------
 if ! command -v brew >/dev/null 2>&1; then
     if [ "$DRY_RUN" = 1 ]; then
@@ -143,9 +164,9 @@ say "Installing fzf (terminal selector)…"
 install_formula fzf
 
 say "Installing webtorrent-cli (torrent engine)…"
-install_formula webtorrent-cli
+install_webtorrent
 
-# webtorrent-cli 6.x ships webtorrent 2.8.5, which crashes on every
+# webtorrent-cli 6.0.0 (old Homebrew installs) ships webtorrent 2.8.5, which crashes on every
 # torrent add once its uint8-util dependency resolves to >=2.3 — repair
 # right away (no-op when the install is healthy)
 if [ "$DRY_RUN" = 0 ]; then
@@ -263,6 +284,7 @@ say "Verifying installation…"
 for cmd in fzf webtorrent python3; do
     command -v "$cmd" >/dev/null 2>&1 || err "$cmd not found after install."
 done
+webtorrent --version >/dev/null 2>&1 || err "webtorrent is installed but does not run."
 command -v iina-cli >/dev/null 2>&1 \
     || [ -x /Applications/IINA.app/Contents/MacOS/iina-cli ] \
     || command -v mpv >/dev/null 2>&1 \

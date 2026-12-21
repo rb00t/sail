@@ -67,4 +67,4 @@ else
     printf 'sail removed. Settings kept in %s/.config/sail (pass --purge to remove them).\n' "$HOME"
 fi
 printf 'Dependencies like fzf/webtorrent-cli/IINA were left installed —\n'
-printf 'remove them with: brew uninstall fzf webtorrent-cli && brew uninstall --cask iina\n'
+printf 'remove them with: npm uninstall -g webtorrent-cli && brew uninstall fzf && brew uninstall --cask iina\n'

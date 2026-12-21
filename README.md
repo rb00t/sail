@@ -30,7 +30,7 @@ downloads land in `~/Downloads/torrents`.
 ## Install
 
 Requires macOS. One command installs Homebrew if it is missing, then Python 3
-if needed, `fzf`, `webtorrent-cli`, IINA and sail itself:
+and Node if needed, `fzf`, `webtorrent-cli`, IINA and sail itself:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rb00t/sail/main/install.sh | bash
@@ -281,8 +281,8 @@ cd sail
 ./install.sh
 ```
 
-Homebrew installs `fzf`, `webtorrent-cli` and IINA; `sail` itself is copied to
-`~/.sail` and symlinked onto PATH. The pickers need `fzf`; if it is missing, sail says so and
+Homebrew installs `fzf` and IINA, npm installs `webtorrent-cli`, and `sail` itself
+is copied to `~/.sail` and symlinked onto PATH. The pickers need `fzf`; if it is missing, sail says so and
 points at `sail -l`, which lists results without one. The install goes into a
 staging directory and swaps in only after a successful copy, so re-running it is
 the upgrade path: an interrupted upgrade leaves the previous version working.
@@ -295,8 +295,7 @@ the upgrade path: an interrupted upgrade leaves the previous version working.
 ./uninstall.sh --purge    # also removes ~/.config/sail
 ```
 
-Homebrew dependencies are left alone; the script prints the command to remove
-them too.
+Dependencies are left alone; the script prints the command to remove them too.
 
 **Shell completion.** Tab-completion for the flags, `sources`, and `wlist` lives
 in `completions/`. Source the file for your shell, or drop it wherever your shell
@@ -342,12 +341,16 @@ The site in `site/` is static HTML, CSS and JS with no build step, deployed by
 <summary><strong>Notes and troubleshooting</strong></summary>
 
 - Streaming needs a reasonably well-seeded torrent; rare files will stutter.
-- webtorrent-cli 6.x ships webtorrent 2.8.5, which crashes on *every* torrent add
-  when its `uint8-util` dependency resolves to 2.3+ (it passes the info-hash
-  string to an API that now only accepts typed arrays; fixed upstream in
-  webtorrent 3.x). sail checks for this at startup and repairs it in place.
-  `lib/fix-webtorrent.sh` does the same standalone, and
-  `brew reinstall webtorrent-cli` undoes the patch.
+- `webtorrent-cli` is installed from npm, because Homebrew disabled its formula.
+  A plain `npm install -g webtorrent-cli` fails on a dependency that only allows
+  pnpm, so `install.sh` skips install scripts and then builds the one native
+  module needed. Run it again to repair a broken install.
+- An older Homebrew copy (webtorrent-cli 6.0.0) keeps working while its Node 20
+  is installed. To move to the npm one:
+  `brew uninstall webtorrent-cli`, then re-run the installer.
+- That old copy ships webtorrent 2.8.5, which crashes on *every* torrent add when
+  its `uint8-util` dependency resolves to 2.3+. sail checks for this at startup
+  and repairs it in place; `lib/fix-webtorrent.sh` does the same standalone.
 
 </details>
 
