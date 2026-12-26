@@ -92,6 +92,37 @@ else
     fail "stalled stream: rc=$rc tail=[$(tail -3 "$W/stall.out" | cat -v)]"
 fi
 
+# --- 2b. player output stays out of the dashboard; a failure is shown ------
+play() {  # $1 = body of the stand-in player; output in $W/play.out
+    printf '#!/bin/sh\n%s\n' "$1" > "$W/bin/mpv"
+    rc=0
+    PATH="$W/bin:$PATH" SAIL_PLAYER=mpv bash -c '
+        set -euo pipefail
+        WORK="$W/work" LIB_DIR=lib WTMOD="$W/mod" OPTS_JSON="{}"
+        . lib/dashboard.sh
+        . lib/torrent.sh
+        sail_videos stream
+        rc=0
+        sail_stream magnet:x "$WORK/hash.torrent" Title || rc=$?
+        stop_render
+        kill "$WT_PID"
+        exit "$rc"
+    ' > "$W/play.out" 2>&1 || rc=$?
+}
+play 'echo PLAYER_NOISE; echo PLAYER_NOISE >&2; sleep 1'
+if [ "$rc" -eq 0 ] && grep -q STREAMING "$W/play.out" && ! grep -q PLAYER_NOISE "$W/play.out"; then
+    ok "player output does not reach the terminal"
+else
+    fail "player output: rc=$rc"
+fi
+play 'echo cannot open display >&2; exit 2'
+if [ "$rc" -eq 2 ] && grep -q 'mpv exited with an error (2)' "$W/play.out" \
+   && grep -q 'cannot open display' "$W/play.out"; then
+    ok "a failing player shows its own error"
+else
+    fail "failing player: rc=$rc tail=[$(tail -4 "$W/play.out" | cat -v)]"
+fi
+
 # --- 3. torrents without video --------------------------------------------
 offer() {  # $1 = mode; prints the offered ids
     WORK="$W/work" bash -c '. lib/torrent.sh; sail_videos "$1"

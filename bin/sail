@@ -172,6 +172,15 @@ picker_header() {
     printf '%s\n%s%s%s\n  %s%s' "$1" "$DIM" "$rule" "$RST" "$2" "${3:-}"
 }
 
+# Where a row sits in the list fzf shows for a query, so that a reopened picker
+# can put the cursor back on it. The extra options must match the picker's own.
+picker_pos() {  # $1 = rows file, $2 = query, $3 = row id, rest = fzf options
+    local rows="$1" query="$2" id="$3"
+    shift 3
+    { fzf --ansi --delimiter='\t' "$@" --filter="$query" < "$rows" 2>/dev/null || true; } \
+        | awk -F'\t' -v id="$id" '$1 == id { n = NR; exit } END { print n ? n : 1 }'
+}
+
 # SIGTERM, give it a moment, then SIGKILL — webtorrent's destroy can hang
 # for a very long time on unreachable trackers
 stop_pid() {
@@ -487,13 +496,21 @@ do_search() {
 }
 
 # ---- 2. pick a torrent — ctrl-x saves one, ctrl-t re-sorts ----------------
-# --expect makes fzf print the pressed key ahead of the selection, which is how
-# ctrl-x/ctrl-t are told apart from plain enter; the loop redraws the list
-# after a save, so several torrents can be watchlisted in one pass (cmd+x
+# --print-query and --expect make fzf print the filter and the pressed key ahead
+# of the selection: the key tells ctrl-x/ctrl-t apart from plain enter, and the
+# filter plus the row's position reopen the list exactly as it was (`b` at the
+# mode prompt too, hence globals). The loop redraws the list after a save, so several torrents can be watchlisted in one pass (cmd+x
 # would read better but terminals swallow it for their Edit menu)
+SORT_MODE="seed" PICK_QUERY="" PICK_POS=1
 pick_result() {
     require_fzf "results picker" || exit 1
-    local NOTICE="" SORT_MODE="seed" OUT PICK_KEY LINE
+    local NOTICE="" OUT PICK_KEY LINE PICK_ID="" rc lines preview="down,5,wrap,border-top"
+    # a short window needs its lines for the list
+    lines="$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f1 || true)"
+    case "$lines" in
+        ''|*[!0-9]*) ;;
+        *) [ "$lines" -ge 24 ] || preview="hidden" ;;
+    esac
     while :; do
         # rows are tab-delimited so fzf can hide the internal row id from the
         # display (--with-nth) while the selection still carries it in field
@@ -502,7 +519,7 @@ pick_result() {
         # joined by a single column, and the header below is padded so each
         # word starts at the column its field starts at (verified in a pty:
         # header and row words land on identical columns)
-        OUT="$(sorted_results "$WORK/results" "$SORT_MODE" \
+        sorted_results "$WORK/results" "$SORT_MODE" \
             | awk -F'\t' -v R="$RST" -v D="$DIM" \
             -v G="$GRN" -v Y="$YLW" -v Rd="$RED" -v C="$CYN" -v B="$BLD" '{
             id=$1; seed=$2+0; size=$3; src=$4; title=$5; age=$6
@@ -513,14 +530,29 @@ pick_result() {
             if (age != "?") agecol = sprintf("%s  (%s)%s", D, age, R)
             printf "%s\t%s%-5s%s\t%-9s\t%s%-6s%s\t%s%s%s\t%s\n", \
                 id, sc, seed, R, size, D, src, R, B, title, R, agecol
-        }' | fzf --ansi --expect=ctrl-x,ctrl-t \
+        }' > "$WORK/picker_rows"
+        if [ -n "$PICK_ID" ]; then
+            PICK_POS="$(picker_pos "$WORK/picker_rows" "$PICK_QUERY" "$PICK_ID" \
+                --no-sort --with-nth=2,3,4,5,6)"
+        fi
+        rc=0
+        # --no-sort: a typed filter keeps the order ctrl-t chose
+        # shellcheck disable=SC2016  # the preview is expanded by fzf's shell
+        OUT="$(SAIL_PREVIEW="$LIB_DIR/preview.sh" SAIL_ROWS="$WORK/results" \
+            fzf --ansi --expect=ctrl-x,ctrl-t --print-query --query="$PICK_QUERY" \
+              --no-sort --bind="load:pos($PICK_POS)" \
               --delimiter='\t' --with-nth=2,3,4,5,6 \
+              --preview='bash "$SAIL_PREVIEW" {1}' --preview-window="$preview" \
               --header="$(picker_header 'seed  size      source title' \
                   "enter: select  ctrl-x: watchlist  ctrl-t: sort ($(sort_label "$SORT_MODE"))  esc: cancel" "$NOTICE")" \
               --header-first --reverse --height=90% --tabstop=1 \
-              --border=rounded --margin=1,2)" || exit 0
-        PICK_KEY="${OUT%%$'\n'*}"
-        LINE="$(printf '%s' "$OUT" | sed -n '2p')"
+              --border=rounded --margin=1,2 < "$WORK/picker_rows")" || rc=$?
+        # 0 = picked, 1 = the filter matches nothing, 130 = cancelled
+        case "$rc" in 0|1) ;; 130) exit 0 ;; *) exit 1 ;; esac
+        PICK_QUERY="$(printf '%s\n' "$OUT" | sed -n '1p')"
+        PICK_KEY="$(printf '%s\n' "$OUT" | sed -n '2p')"
+        LINE="$(printf '%s\n' "$OUT" | sed -n '3p')"
+        PICK_ID="$(printf '%s\n' "$LINE" | cut -f1)"
 
         case "$PICK_KEY" in
             *ctrl-t*)
@@ -528,6 +560,7 @@ pick_result() {
                 NOTICE=""
                 continue ;;
         esac
+        [ -n "$LINE" ] || continue
 
         if [ "$PICK_KEY" = "ctrl-x" ]; then
             local PLAINX XID XTITLE XMAGNET SAVED_MAGNET SAVE_NOTE RESOLVED
@@ -560,7 +593,8 @@ pick_result() {
         break
     done
 
-    [ -n "$LINE" ] || exit 0
+    PICK_POS="$(picker_pos "$WORK/picker_rows" "$PICK_QUERY" "$PICK_ID" \
+        --no-sort --with-nth=2,3,4,5,6)"
 
     local PLAIN SEL_ID
     PLAIN="$(printf '%s' "$LINE" | sed $'s/\x1b\\[[0-9;]*m//g')"

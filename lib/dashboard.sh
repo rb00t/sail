@@ -70,6 +70,36 @@ cutw() {
         printf "%s", s }' <<< "$1" 2>/dev/null || printf '%s' "$1"
 }
 
+# cutw for text that may hold wide characters: Chinese, Japanese, Korean and
+# most emoji fill two terminal cells, so counting characters lets such a title
+# wrap and shifts every later redraw by a line
+cutcells() {  # $1 = text, $2 = terminal cells
+    if [ -z "$(printf '%s' "$1" | LC_ALL=C tr -d '\040-\176')" ]; then
+        cutw "$1" "$2"
+        return
+    fi
+    python3 - "$1" "$2" 2>/dev/null <<'PY' || cutw "$1" "$(($2 / 2))"
+import sys
+import unicodedata
+
+def cells(ch):
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+text, room = sys.argv[1], int(sys.argv[2])
+if sum(map(cells, text)) > room:
+    kept, used = [], 1  # one cell for the ellipsis
+    for ch in text:
+        used += cells(ch)
+        if used > room:
+            break
+        kept.append(ch)
+    text = "".join(kept) + "\u2026"
+sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+PY
+}
+
 # speed samples as one space-separated string (KB/s) -> block-character
 # sparkline. Takes the samples as $1, not stdin: a background job's stdin
 # is /dev/null, so an awk-without-file here would silently print nothing.
@@ -105,7 +135,7 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
     local i=0 line peerline peers pct down total speed up upl eta ratio known idle=0 lag
     local filled empty k chunk bar pc hist kb addr client d u have slot el
     local tw=118 peakkb=0 cur peakmb hv hc rows slots last
-    local ew rem dash_n dashfill tail_n tailfill
+    local ew rem dash_n dashfill tail_n tailfill cut_for="" title_cut="" what_cut=""
     SECONDS=0
     # fit the peer table to the terminal: 10 fixed lines around it (top rule,
     # 8 content rows, peer header, bottom rule), so a short window loses peer
@@ -182,6 +212,12 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
             esac
         fi
 
+        if [ "$tw" != "$cut_for" ]; then  # neither text changes between frames
+            title_cut="$(cutcells "$title" "$tw")"
+            what_cut="$(cutcells "$what" "$tw")"
+            cut_for="$tw"
+        fi
+
         [ "$i" -gt 0 ] && printf '\033[%dA' "$DASH_H"
         # stop_render only erases a block that actually started: killing the
         # renderer before its first frame must not wipe unrelated output
@@ -242,8 +278,8 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
                 "$DIM" "$el" \
                 "$G_H" "$dashfill" "$RST"
         fi
-        printf '  %s%s%s\033[K\n' "$BLD" "$(cutw "$title" "$tw")" "$RST"
-        printf '  %s%s%s\033[K\n' "$DIM" "$(cutw "$what" "$tw")" "$RST"
+        printf '  %s%s%s\033[K\n' "$BLD" "$title_cut" "$RST"
+        printf '  %s%s%s\033[K\n' "$DIM" "$what_cut" "$RST"
         printf '  %s  %s%3s%%%s\033[K\n' "$bar" "$BLD" "$pct" "$RST"
         printf '  %s↓ %s%s   %s↑ %s%s   %sratio %s%s\033[K\n' \
             "$CYN" "$speed" "$RST" "$YLW" "$up" "$RST" "$DIM" "$ratio" "$RST"

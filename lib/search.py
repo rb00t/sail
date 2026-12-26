@@ -591,19 +591,21 @@ ALL_SOURCES.update({
     "lime": search_limetorrents,
 })
 
+# "often blocked": the site tends to answer with a browser check (see
+# BrowserCheckError), so the UI says so before someone relies on it
 SOURCE_INFO = {
     "tpb":    "The Pirate Bay (general)",
     "yts":    "YTS (movies)",
     "eztv":   "EZTV (TV episodes)",
     "knaben": "Knaben (aggregator, well seeded)",
     "tcsv":   "Torrents-CSV (DHT crawled, open data)",
-    "tq":     "TorrentQuest (aggregator)",
-    "et":     "ExtraTorrent (movies / general)",
+    "tq":     "TorrentQuest (aggregator, often blocked)",
+    "et":     "ExtraTorrent (movies, often blocked)",
     "solid":  "Solid Torrents (general)",
     "nyaa":   "Nyaa (anime / asian media)",
-    "1337x":  "1337x (general)",
-    "torlock": "Torlock (general, verified)",
-    "tgx":    "TorrentGalaxy (general)",
+    "1337x":  "1337x (general, often blocked)",
+    "torlock": "Torlock (verified, often blocked)",
+    "tgx":    "TorrentGalaxy (general, often blocked)",
     "lime":   "LimeTorrents (general)",
 }
 

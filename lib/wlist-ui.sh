@@ -7,7 +7,7 @@
 
 sail_wlist_ui() {
     local WQUERY="$1" NOTICE="" ROWS OUT PICK_KEY LINE PLAIN WID WLOOK
-    local WTITLE WMAGNET
+    local WTITLE WMAGNET WPOS=1 rc
 
     if [ ! -s "$(wlist_file)" ]; then
         printf '  watchlist is empty — search something and press %sctrl-x%s to add it\n' \
@@ -45,21 +45,30 @@ sail_wlist_ui() {
             printf '  watchlist is empty\n'
             return 1
         fi
-        OUT="$(printf '%s\n' "$ROWS" | fzf --ansi --expect=ctrl-x \
+        printf '%s\n' "$ROWS" > "$WORK/wlist_picker"
+        rc=0
+        OUT="$(fzf --ansi --expect=ctrl-x --print-query \
+              --bind="load:pos($WPOS)" \
               --delimiter='\t' --with-nth=2,3 \
               --query="$WQUERY" \
               --header="$(picker_header 'saved     title' \
                   'enter: launch  ctrl-x: remove  esc: quit' "$NOTICE")" \
               --header-first --reverse --height=90% --tabstop=1 \
-              --border=rounded --margin=1,2)" || return 1
-        PICK_KEY="${OUT%%$'\n'*}"
-        LINE="$(printf '%s' "$OUT" | sed -n '2p')"
+              --border=rounded --margin=1,2 < "$WORK/wlist_picker")" || rc=$?
+        # 1 = the filter matches nothing: stay in the list
+        case "$rc" in 0|1) ;; *) return 1 ;; esac
+        WQUERY="$(printf '%s\n' "$OUT" | sed -n '1p')"
+        PICK_KEY="$(printf '%s\n' "$OUT" | sed -n '2p')"
+        LINE="$(printf '%s\n' "$OUT" | sed -n '3p')"
+        [ -n "$LINE" ] || continue
         PLAIN="$(printf '%s' "$LINE" | sed $'s/\x1b\\[[0-9;]*m//g')"
         WID="$(printf '%s\n' "$PLAIN" | cut -f1)"
         WLOOK="$(wlist_lookup "$WORK/wlist_rows" "$WID" || true)"
         WTITLE="${WLOOK%%$'\t'*}"
         WMAGNET="${WLOOK#*$'\t'}"
         if [ "$PICK_KEY" = "ctrl-x" ] && [ -n "$WTITLE" ]; then
+            # the next entry moves up into this position
+            WPOS="$(picker_pos "$WORK/wlist_picker" "$WQUERY" "$WID" --with-nth=2,3)"
             if wlist_remove "$WMAGNET"; then
                 NOTICE=$'\n\n'"  removed from watchlist: $WTITLE"
             else

@@ -146,7 +146,7 @@ MAG='magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Watchlisted
 cat > "$W/fakebin/fzf" <<'FZF'
 #!/usr/bin/env bash
 cat >/dev/null 2>&1 || true
-printf '\n1\t just now Watchlisted Title\n'
+printf '\n\n1\t just now Watchlisted Title\n'
 FZF
 cat > "$W/fakebin/osascript" <<'OSA'
 #!/usr/bin/env bash
@@ -203,7 +203,7 @@ if __name__ == "__main__":
 PY
 cat > "$W/fakebin/fzf" <<'FZF'
 #!/usr/bin/env bash
-printf '\n%s\n' "$(head -1)"
+printf '\n\n%s\n' "$(head -1)"
 FZF
 rm -f "$W/wt.args"
 RC="$(run env PATH="$W/fakebin:$PATH" HOME="$W/home3" \

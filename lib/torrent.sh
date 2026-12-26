@@ -427,6 +427,8 @@ sail_stream() {
     printf '  streaming — quit the player to stop\n\n'
     render_status "STREAMING" "file: $(basename "$vid_path")" "$title" &
     RENDER_PID=$!
+    # the dashboard owns the terminal: what a player prints goes to a log, or it
+    # lands in the middle of the frame. Keys still reach mpv, which reads stdin
     {
         case "$PLAYER" in
             iina) if [ -n "$sub_path" ]; then
@@ -442,9 +444,9 @@ sail_stream() {
                       "$IINA_CLI" --keep-running "$stream_url"
                   fi ;;
             mpv)  if [ -n "$sub_path" ]; then
-                      mpv --sub-file="$sub_path" "$stream_url"
+                      mpv --msg-level=all=warn --sub-file="$sub_path" "$stream_url"
                   else
-                      mpv "$stream_url"
+                      mpv --msg-level=all=warn "$stream_url"
                   fi ;;
             vlc)  if [ -n "$sub_path" ]; then
                       vlc --sub-file="$sub_path" "$stream_url"
@@ -452,10 +454,16 @@ sail_stream() {
                       vlc "$stream_url"
                   fi ;;
         esac
-    } || rc=$?
+    } > "$WORK/player.log" 2>&1 || rc=$?
     # the server only exits by itself when it failed or the swarm stalled; the
     # dashboard has already said why (see render_status)
-    if ! kill -0 "$WT_PID" 2>/dev/null; then rc=1; fi
+    if ! kill -0 "$WT_PID" 2>/dev/null; then
+        rc=1
+    elif [ "$rc" -ne 0 ]; then
+        stop_render
+        printf '  %s%s exited with an error (%s)%s\n' "$RED" "$PLAYER" "$rc" "$RST" >&2
+        tail -n 3 "$WORK/player.log" | tr -d '\000-\010\013-\037\177' | sed 's/^/    /' >&2
+    fi
     # player closed — bin/sail's EXIT trap kills the webtorrent server and
     # wipes $WORK (including the streamed video)
     return "$rc"

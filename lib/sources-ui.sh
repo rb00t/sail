@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # sources-ui.sh — the `sail sources` tick-list.
 #
+# With fzf and a terminal it is the same multi-select picker the file list
+# uses; otherwise (piped input, no fzf) a numbered list that reads commands.
+#
 # Sourced by bin/sail. Which sources count as enabled comes from
 # `search.py --enabled`, the same parser searches use — so a trailing
 # space, a comment, or a missing file can never make the UI disagree with
@@ -12,11 +15,68 @@
 # usable when sourced on its own (its tests do that)
 : "${G_TL:=╭}" "${G_TR:=╮}" "${G_BL:=╰}" "${G_BR:=╯}" "${G_H:=─}" "${G_V:=│}"
 
+# write the ticked names (NAMES/ON, see sail_sources_ui) over the config
+sources_save() {  # $1 = config path
+    local i tmp="$1.tmp.$$"
+    for i in "${!NAMES[@]}"; do
+        if [ "${ON[$i]}" = 1 ]; then printf '%s\n' "${NAMES[$i]}"; fi
+    done > "$tmp"
+    mv "$tmp" "$1"
+    printf '\n  saved %s%s%s\n' "$BLD" "$1" "$RST"
+}
+
+# the fzf version. Works on sail_sources_ui's NAMES/DESCS/ON arrays.
+sources_pick() {  # $1 = config path, $2 = name column width
+    local i out rc=0 ticked start="" now changed=0 en=0 mark="$G_CHECK"
+    [ "${UNI:-1}" = 1 ] || mark='*'
+    for i in "${!NAMES[@]}"; do
+        if [ "${ON[$i]}" = 1 ]; then start+="pos($((i + 1)))+select+"; fi
+    done
+    # enter with nothing ticked makes fzf return the highlighted row, which is
+    # not what "none" means — so the number of ticks is recorded separately
+    rm -f "$WORK/ticked"
+    # shellcheck disable=SC2016  # expanded by the shell fzf starts
+    out="$(for i in "${!NAMES[@]}"; do
+            printf '%s\t %-*s\t%s%s%s\n' "${NAMES[$i]}" "$2" "${NAMES[$i]}" \
+                "$DIM" "${DESCS[$i]}" "$RST"
+        done | SAIL_TICKED="$WORK/ticked" fzf --ansi --multi --sync \
+            --bind="load:${start}pos(1)" \
+            --bind='ctrl-a:select-all,ctrl-d:deselect-all' \
+            --bind='enter:execute-silent(printf %s "$FZF_SELECT_COUNT" > "$SAIL_TICKED")+accept' \
+            --delimiter='\t' --with-nth=2,3 --marker="$mark" --tabstop=1 \
+            --header="$(picker_header 'sources used by every search' \
+                'tab: toggle  ctrl-a: all  ctrl-d: none  enter: save  esc: cancel')" \
+            --header-first --reverse --height=90% \
+            --border=rounded --margin=1,2)" || rc=$?
+    if [ "$rc" -gt 1 ] || [ ! -e "$WORK/ticked" ]; then
+        printf '  (not saved)\n'
+        return 0
+    fi
+    ticked="$(cat "$WORK/ticked")"
+    out="$(printf '%s\n' "$out" | cut -f1)"
+    [ "$ticked" = 0 ] && out=""
+    for i in "${!NAMES[@]}"; do
+        now=0
+        if printf '%s\n' "$out" | grep -qxF "${NAMES[$i]}"; then now=1; en=$((en + 1)); fi
+        if [ "$now" != "${ON[$i]}" ]; then ON[i]="$now"; changed=1; fi
+    done
+    if [ "$changed" = 0 ]; then
+        printf '\n  nothing changed\n'
+    else
+        sources_save "$1"
+    fi
+    if [ "$en" = 0 ]; then
+        printf '  %sno sources enabled: searches will find nothing%s\n' "$YLW" "$RST"
+    else
+        printf '  %s%d of %d enabled%s\n' "$DIM" "$en" "${#NAMES[@]}" "$RST"
+    fi
+}
+
 # sail_sources_ui <config-path>
 sail_sources_ui() {
     local CONF="$1"
     local -a NAMES=() DESCS=() ON=()
-    local DIRTY=0 SNOTE="" name desc _def enabled_names TMPF
+    local DIRTY=0 SNOTE="" name desc _def enabled_names
     local NAMEW DESCW ROWW BAD n
 
     mkdir -p "$(dirname "$CONF")"
@@ -42,6 +102,11 @@ sail_sources_ui() {
     NAMEW="$(printf '%s\n' "${NAMES[@]}" | awk '{ if (length($0) > m) m = length($0) } END { printf "%d", m }')"
     DESCW="$(printf '%s\n' "${DESCS[@]}" | awk '{ if (length($0) > m) m = length($0) } END { printf "%d", m }')"
     ROWW=$((NAMEW + 1 + DESCW))
+
+    if [ -t 0 ] && command -v fzf >/dev/null 2>&1; then
+        sources_pick "$CONF" "$NAMEW"
+        return
+    fi
 
     # one content row: "  │ <colored text> <pad> │". Width is measured by
     # wc -m (chars, locale-aware) on the escape-stripped text — awk's
@@ -111,16 +176,7 @@ sail_sources_ui() {
         case "${tokens[0]:-}" in
             s|S)
                 if [ "$DIRTY" = 1 ]; then
-                    TMPF="$CONF.tmp.$$"
-                    {
-                        for i in "${!NAMES[@]}"; do
-                            if [ "${ON[$i]}" = 1 ]; then
-                                printf '%s\n' "${NAMES[$i]}"
-                            fi
-                        done
-                    } > "$TMPF"
-                    mv "$TMPF" "$CONF"
-                    printf '\n  saved %s%s%s\n' "$BLD" "$CONF" "$RST"
+                    sources_save "$CONF"
                 else
                     printf '\n  nothing changed\n'
                 fi

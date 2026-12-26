@@ -175,5 +175,15 @@ else
     fail "sparkline with ceiling: [$(cat "$W/out6")]"
 fi
 
+# --- titles are cut by terminal cells, not characters ----------------------
+cut() { bash -c '. lib/dashboard.sh; cutcells "$1" "$2"' _ "$1" "$2"; }
+if [ "$(cut '進撃の巨人' 10)" = '進撃の巨人' ] && [ "$(cut '進撃の巨人' 9)" = '進撃の巨…' ] \
+   && [ "$(cut '進撃の巨人' 8)" = '進撃の…' ] && [ "$(cut 'plain title' 6)" = 'plain…' ] \
+   && [ "$(cut 'é ok' 4)" = 'é ok' ]; then
+    ok "wide titles are cut to the cells they fill"
+else
+    fail "wide titles: [$(cut '進撃の巨人' 10)] [$(cut '進撃の巨人' 9)] [$(cut '進撃の巨人' 8)]"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

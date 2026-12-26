@@ -133,6 +133,9 @@ plus a language suffix (English first when several languages are present), then
 any subtitle file in the same folder as the video. If nothing matches, streaming
 continues without one.
 
+While a player runs, the dashboard has the terminal to itself: whatever mpv or
+VLC prints is kept out of it, and shown only if the player exits with an error.
+
 A macOS notification fires when a download finishes or fails. Set
 `SAIL_NOTIFY=0` to turn notifications off.
 
@@ -153,9 +156,11 @@ Thirteen sources are built in. Pick and choose the ones every search uses:
 sail sources
 ```
 
-Type source numbers to toggle them (for example `1 3`), `a` turns all on, `x`
-turns all off, `s` saves, and `q` quits without saving. The header marks the
-selection `unsaved` as soon as it differs from what is on disk. Your selection
+It is the same picker as everywhere else: `tab` toggles, `ctrl-a` turns all on,
+`ctrl-d` turns all off, `enter` saves and `esc` leaves without saving. Sites that
+tend to refuse sail are marked `often blocked`. Without `fzf`, or with piped
+input, you get a numbered list instead: type numbers to toggle (`1 3`), `a` all,
+`x` none, `s` save, `q` quit. Your selection
 lives in `~/.config/sail/sources.conf`, one source name per line, and applies
 globally. You can edit that file by hand; whitespace and `#` comments are
 allowed. A missing file means the six defaults; an existing file is
@@ -202,7 +207,11 @@ the show part of your query is therefore sent to TVmaze as well. It covers the
 **Results picker.** The list is sorted by seeders. `ctrl-t` cycles seeders →
 size → newest; the header shows the current order. `ctrl-x` saves the
 highlighted torrent to the watchlist and reopens the list, so you can save
-several in one pass. `enter` selects; `esc` cancels.
+several in one pass. `enter` selects; `esc` cancels. Typing filters the list
+without changing its order, and the filter and highlighted row survive `ctrl-t`,
+`ctrl-x` and coming back with `b`. A pane below shows the highlighted result in
+full, including titles too long for the list; it is hidden in windows under 24
+lines.
 
 After Enter, the mode prompt takes a single key, no Return needed: `s` or
 `enter` streams, `d` downloads, `b` goes back to the list (the results are still
