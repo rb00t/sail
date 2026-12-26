@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
@@ -76,8 +77,71 @@ class FirstSuccessTest(unittest.TestCase):
 
         self.assertEqual(search.first_success([boom, lambda: None]), [])
 
+    def test_no_host_answering_raises(self):
+        # dead mirrors are an unavailable source, not "no results"
+        def boom():
+            raise RuntimeError("dead host")
+
+        with self.assertRaisesRegex(RuntimeError, "dead host"):
+            search.first_success([boom, boom])
+
+    def test_browser_check_is_the_reported_reason(self):
+        def boom():
+            raise RuntimeError("dead host")
+
+        def walled():
+            raise search.BrowserCheckError()
+
+        with self.assertRaises(search.BrowserCheckError):
+            search.first_success([walled, boom])
+
     def test_empty_input_returns_empty_list(self):
         self.assertEqual(search.first_success([]), [])
+
+
+class HttpGetTest(unittest.TestCase):
+    @staticmethod
+    def _answer(body):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value.read.return_value = body
+        return reply
+
+    @mock.patch("search.time.sleep")
+    @mock.patch("search.urllib.request.urlopen")
+    def test_retries_a_reset_connection(self, urlopen, _sleep):
+        urlopen.side_effect = [
+            urllib.error.URLError(ConnectionResetError(54, "reset")),
+            self._answer(b"ok")]
+        self.assertEqual(search.http_get("https://example/"), "ok")
+
+    @mock.patch("search.urllib.request.urlopen")
+    def test_other_errors_are_not_retried(self, urlopen):
+        urlopen.side_effect = urllib.error.URLError("no such host")
+        with self.assertRaises(urllib.error.URLError):
+            search.http_get("https://example/")
+        self.assertEqual(urlopen.call_count, 1)
+
+    @mock.patch("search.urllib.request.urlopen")
+    def test_browser_check_is_named(self, urlopen):
+        import io
+        urlopen.side_effect = urllib.error.HTTPError(
+            "https://example/", 403, "Forbidden", {},
+            io.BytesIO(b"<html><title>Just a moment...</title>"))
+        with self.assertRaises(search.BrowserCheckError):
+            search.http_get("https://example/")
+
+
+class AgeHelpersTest(unittest.TestCase):
+    def test_words(self):
+        for text, want in (("2 days ago", "2d ago"), ("1 Year+ - in Apps", "1y ago"),
+                           ("3 weeks ago", "21d ago"), ("5 Months ago", "5mo ago"),
+                           ("Yesterday", "1d ago"), ("Last Month", "1mo ago"),
+                           ("n/a", "?")):
+            self.assertEqual(search.age_from_words(text), want, text)
+
+    def test_iso(self):
+        self.assertEqual(search.iso_epoch("1970-01-02T00:00:00.000Z"), 86400)
+        self.assertIsNone(search.iso_epoch(None))
 
 
 class SearchApibayTest(unittest.TestCase):
@@ -125,6 +189,8 @@ class SearchYtsTest(unittest.TestCase):
     def test_no_matches_returns_empty(self, mock_json):
         mock_json.return_value = {"data": {}}
         self.assertEqual(search.search_yts("nothing"), [])
+        # the API silently ignores a misspelt parameter and lists new movies
+        self.assertIn("&query_term=nothing", mock_json.call_args[0][0])
 
     @mock.patch("search.http_json")
     def test_age_comes_from_upload_time(self, mock_json):
@@ -174,20 +240,99 @@ class IntHelperTest(unittest.TestCase):
 
 
 class SearchEztvTest(unittest.TestCase):
-    @mock.patch("search.http_json")
-    def test_uses_date_released_unix(self, mock_json):
-        mock_json.return_value = {"torrents": [{
+    @staticmethod
+    def _api(url, timeout=6):
+        if "tvmaze" in url:
+            return {"name": "Show", "externals": {"imdb": "tt0123"}}
+        return {"torrents": [{
             "title": "Show S01E01\n1080p",
             "magnet_url": "magnet:?xt=urn:btih:H1",
             "seeds": "5",
             "size_bytes": "1234",
             "date_released_unix": str(int(time.time() - 3 * 86400)),
         }]}
-        results = search.search_eztv("show")
+
+    def test_looks_the_show_up_by_imdb_id(self):
+        with mock.patch("search.http_json", side_effect=self._api) as api:
+            results = search.search_eztv("my show s01e01 1080p")
+        urls = [c[0][0] for c in api.call_args_list]
+        self.assertTrue(urls[0].endswith("?q=my%20show"), urls[0])
+        self.assertIn("&imdb_id=0123", urls[1])
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["age"], "3d ago")
         self.assertEqual(results[0]["seeders"], 5)
         self.assertNotIn("\n", results[0]["title"])
+
+    @mock.patch("search.http_json")
+    def test_not_a_show_is_no_results(self, mock_json):
+        mock_json.side_effect = urllib.error.HTTPError("u", 404, "", {}, None)
+        self.assertEqual(search.search_eztv("ubuntu"), [])
+
+    @mock.patch("search.http_json")
+    def test_show_without_imdb_id_is_no_results(self, mock_json):
+        mock_json.return_value = {"externals": {"imdb": None}}
+        self.assertEqual(search.search_eztv("obscure"), [])
+
+
+class SearchSolidTest(unittest.TestCase):
+    @mock.patch("search.http_json")
+    def test_builds_magnet_and_readable_size(self, mock_json):
+        mock_json.return_value = {"results": [{
+            "infohash": "A" * 40, "title": "ubuntu.iso", "size": 6343219200,
+            "seeders": 165, "createdAt": None,
+            "updatedAt": "2026-11-12T09:04:09.453Z"}]}
+        row = search.search_solidtorrents("ubuntu")[0]
+        self.assertEqual(row["size"], "5.9GB")
+        self.assertEqual(row["age"], "?")
+        self.assertIn("btih:" + "A" * 40, row["magnet"])
+
+
+class SearchLimeTest(unittest.TestCase):
+    PAGE = (
+        '<tr bgcolor="#FFFFFF"><td class="tdleft"><div class="tt-name">'
+        '<a href="/leet2/?search=1"><b>ubuntu</b> Download</a></div></td>'
+        '<td class="tdseed">6633 KB/Sec</td></tr>'
+        '<tr bgcolor="#F4F4F4"><td class="tdleft"><div class="tt-name">'
+        '<a href="http://itorrents.net/torrent/' + "3A" * 20 + '.torrent?title=U"'
+        ' rel="nofollow" class="csprite_dl14"></a>'
+        '<a href="/Ubuntu-12-10-torrent-3465643.html">Ubuntu 12 10</a></div></td>'
+        '<td class="tdnormal">1 Year+ - in Applications</a></td>'
+        '<td class="tdnormal">25.32 MB</td><td class="tdseed">1,413</td>'
+        '<td class="tdleech">34</td></tr>')
+
+    @mock.patch("search.http_get")
+    def test_skips_ads_and_reads_the_hash(self, mock_get):
+        mock_get.return_value = self.PAGE
+        rows = search.search_limetorrents("ubuntu")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["title"], "Ubuntu 12 10")
+        self.assertEqual(rows[0]["seeders"], 1413)
+        self.assertEqual(rows[0]["size"], "25.32 MB")
+        self.assertEqual(rows[0]["age"], "1y ago")
+        self.assertIn("btih:" + "3A" * 20, rows[0]["magnet"])
+
+
+class SearchTorrentGalaxyTest(unittest.TestCase):
+    @mock.patch("search.http_get")
+    def test_script_wall_is_reported(self, mock_get):
+        mock_get.return_value = (
+            "<noscript>Please enable JavaScript to use search.</noscript>")
+        with self.assertRaises(search.BrowserCheckError):
+            search.search_torrentgalaxy("ubuntu")
+
+    @mock.patch("search.http_get")
+    def test_parses_a_row(self, mock_get):
+        mock_get.return_value = (
+            '<div class="tgxtablerow txlight"><a title="Some Show" '
+            'href="/post-detail/1/some-show/">Some Show</a>'
+            '<a href="magnet:?xt=urn:btih:ABC&amp;dn=x">m</a>'
+            '<span class="badge">1.4 GB</span>'
+            '<span><font color="green"><b>1,042</b></font>/'
+            '<font color="#ff0000"><b>7</b></font></span></div>')
+        row = search.search_torrentgalaxy("some show")[0]
+        self.assertEqual((row["title"], row["seeders"], row["size"]),
+                         ("Some Show", 1042, "1.4 GB"))
+        self.assertEqual(row["magnet"], "magnet:?xt=urn:btih:ABC&dn=x")
 
 
 class SearchNyaaTest(unittest.TestCase):

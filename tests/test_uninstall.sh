@@ -107,5 +107,18 @@ else
     fail "--purge left the config behind"
 fi
 
+# --- a PATH line the user wrote themselves is not sail's to remove ----------
+mkdir -p "$W/home3"
+# shellcheck disable=SC2016  # the literal line as it stands in a startup file
+printf '# mine\nexport PATH="$HOME/.local/bin:$PATH"\nalias a=b\n' > "$W/home3/.zshrc"
+cp "$W/home3/.zshrc" "$W/zshrc.before"
+HOME="$W/home3" PATH="$W/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    /bin/bash "$W/uninstall.sh" >/dev/null 2>&1 || true
+if cmp -s "$W/home3/.zshrc" "$W/zshrc.before"; then
+    ok "keeps the user's own identical PATH line"
+else
+    fail "changed a startup file sail never touched"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

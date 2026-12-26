@@ -58,8 +58,8 @@ else
     fail "meta: torrent file name is [$TFILE]"
 fi
 
-# 2. files.tsv keeps the exact shape the old python converter produced:
-#    id, human size, path — one row per file, same human-size formatting
+# 2. files.tsv keeps the shape the old python converter produced:
+#    id, human size, path (then a URL path) — one row per file, same human-size formatting
 if [ "$TSV_COUNT" -eq 2 ] \
    && [ "$(awk -F'\t' 'NR==1{print $1}' "$OUT/files.tsv")" = "0" ] \
    && [ "$(awk -F'\t' 'NR==2{print $1}' "$OUT/files.tsv")" = "1" ] \
@@ -88,6 +88,22 @@ if grep -q "^INFOHASH=$HASH$" "$W/meta.log"; then
     ok "log: INFOHASH=<hash> line present"
 else
     fail "log: no INFOHASH line for $HASH"
+fi
+
+# 4b. file names are untrusted: no control characters in the printable path,
+#     while column 4 still addresses the real file on the stream server
+mkdir -p "$W/esc" "$W/escout"
+printf 'x' > "$W/esc/$(printf 'a\033]0;PWNED\007b.mkv')"
+printf 'y' > "$W/esc/plain name.mkv"
+webtorrent create "$W/esc" -o "$W/esc.torrent" >/dev/null 2>&1
+node lib/wt.js "$WTMOD" meta "$W/esc.torrent" "$W/escout" >/dev/null 2>&1 || true
+if [ "$(wc -l < "$W/escout/files.tsv" | tr -d ' ')" -eq 2 ] \
+   && ! LC_ALL=C grep -q "$(printf '[\033\007]')" "$W/escout/files.tsv" \
+   && cut -f4 "$W/escout/files.tsv" | grep -q 'a%1B%5D0%3BPWNED%07b.mkv$' \
+   && cut -f4 "$W/escout/files.tsv" | grep -q 'esc/plain%20name.mkv$'; then
+    ok "files.tsv: control characters stripped, URL path kept"
+else
+    fail "files.tsv with hostile names: [$(cat -v "$W/escout/files.tsv" 2>/dev/null)]"
 fi
 
 # 5. a magnet whose hash cannot exist never gets metadata — the caller's

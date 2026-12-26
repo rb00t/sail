@@ -120,7 +120,8 @@ time.
 When streaming a torrent with more than one video file (season packs, movies
 with extras), sail shows a picker so you choose exactly which one plays. Only
 that file is downloaded, never the whole torrent. A single video plays straight
-away.
+away. A torrent without video offers its audio files instead. The stream is
+served on `127.0.0.1` only, so nothing else on your network can open it.
 
 Players are tried in this order: IINA, mpv, VLC. Set `SAIL_PLAYER=iina`, `mpv`,
 or `vlc` to pick one; if it is not installed, sail says so and falls back to the
@@ -136,7 +137,8 @@ A macOS notification fires when a download finishes or fails. Set
 `SAIL_NOTIFY=0` to turn notifications off.
 
 If the swarm goes silent (no bytes for 300 seconds), sail stops with a
-`stalled: no data received` error instead of hanging forever. Change the
+`stalled: no data received` error instead of hanging forever; while streaming,
+the error replaces the dashboard and sail exits `1` once you quit the player. Change the
 timeout with `SAIL_STALL_TIMEOUT` (seconds; `0` disables the watchdog). Metadata
 has its own `SAIL_META_WAIT` (default 300 seconds) per attempt, with one retry.
 
@@ -165,13 +167,13 @@ instead of silently searching fewer sites.
 |---|---|---|
 | `tpb` | general | JSON API |
 | `yts` | movies | JSON API |
-| `eztv` | TV episodes | JSON API |
+| `eztv` | TV episodes | JSON API, show looked up via TVmaze |
 | `1337x` | general | HTML scrape |
 | `knaben` | aggregator, well seeded | HTML scrape |
 | `tcsv` | DHT crawled, open data | JSON API |
 | `tq` | aggregator | HTML scrape |
 | `et` | movies / general | HTML scrape |
-| `solid` | general | JSON API |
+| `solid` | general | JSON API (Bitsearch) |
 | `nyaa` | anime / Asian media | HTML scrape |
 | `torlock` | general, verified | HTML scrape |
 | `tgx` | general | HTML scrape |
@@ -182,6 +184,15 @@ With no config file, searches use `tpb`, `yts`, `eztv`, `knaben`, `tcsv`, and
 a failing source never blocks the others. When some are down, sail prints a
 one-line `[sources] N of M unavailable` summary. Set `SAIL_DEBUG=1` to see each
 failure.
+
+`1337x`, `torlock`, `tq`, `et` and `tgx` often answer with a "prove you are a
+browser" page. sail does not try to get past those: the source is reported as
+`blocked by the site's browser check` and skipped.
+
+EZTV's API cannot search by name, so sail first asks
+[TVmaze](https://www.tvmaze.com/api) for the show's IMDb id. With `eztv` enabled,
+the show part of your query is therefore sent to TVmaze as well. It covers the
+100 newest releases of a show.
 
 </details>
 
@@ -210,7 +221,8 @@ is down at save time, the URL is kept and retried at launch. Re-adding a torrent
 moves it to the top instead of duplicating it.
 
 **Downloads.** `sail -d` uses the same file picker: `tab` toggles, `ctrl-a`
-selects all, `ctrl-d` clears. Bytes are staged in a hidden
+selects all, `ctrl-d` clears. It lists the videos, or every file when the
+torrent has none (an ISO, an album). Bytes are staged in a hidden
 `.sail-partial-<pid>-*` directory inside the destination; only the files you
 picked are moved into place once complete, so files you did not pick are never
 touched; a picked file replaces a same-named file in the destination. An interrupted
@@ -322,7 +334,7 @@ bash tests/run-all.sh
 
 That runs the Python tests (every network call is mocked) and every shell
 suite: watchlist storage and its lock, the tmux-driven pickers, `wt.js` metadata
-and staged downloads, the sources UI, the download dashboard, CLI exit statuses,
+and staged downloads, streaming, the sources UI, the download dashboard, CLI exit statuses,
 and installer/uninstaller behavior. Individual suites are `tests/test_*.sh`;
 `python3 -m unittest discover tests` runs only the Python ones.
 

@@ -25,7 +25,9 @@ done
 # remove the PATH line install.sh appended (and its marker) from whichever
 # startup file it chose. cat back into the file instead of mv'ing a temp over
 # it so permissions stay. awk (not grep -v) exits 0 even when every line is
-# removed, so a read error can never truncate the user's file.
+# removed, so a read error can never truncate the user's file. The PATH line
+# goes only when it directly follows sail's marker: the same line elsewhere is
+# the user's own, and other tools depend on it.
 strip_path_block() {
     local file="$1" tmp marker line
     [ -f "$file" ] || return 0
@@ -34,7 +36,9 @@ strip_path_block() {
     # shellcheck disable=SC2016  # written as a literal for the shell to expand later
     line='export PATH="$HOME/.local/bin:$PATH"'
     awk -v marker="$marker" -v line="$line" \
-        '$0 != marker && $0 != line' "$file" > "$tmp"
+        '$0 == marker { ours = 1; next }
+         ours && $0 == line { ours = 0; next }
+         { ours = 0; print }' "$file" > "$tmp"
     cat "$tmp" > "$file"
     rm -f "$tmp"
 }

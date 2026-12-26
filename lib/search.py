@@ -24,8 +24,10 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36")
@@ -43,13 +45,42 @@ TRACKERS = [
     "wss://tracker.files.fm:7073/announce",
 ]
 
-MIRRORS_1337X = ["1337x.to", "1337x.st", "x1337x.se", "1377x.to"]
+MIRRORS_1337X = ["1337x.to", "1337x.st", "x1337x.ws", "x1337x.eu", "x1337x.cc"]
+MIRRORS_SOLID = ["bitsearch.eu", "solidtorrents.eu"]
+MIRRORS_EZTV = ["eztvx.to", "eztv.wf", "eztv1.xyz"]
+MIRRORS_TGX = ["torrentgalaxy.one", "torrentgalaxy.info", "torrentgalaxy.online"]
+
+
+class BrowserCheckError(RuntimeError):
+    """The site answered with a "prove you are a browser" page. sail does not
+    try to get past those; it reports the source as unavailable."""
+
+    def __init__(self):
+        super().__init__("blocked by the site's browser check")
+
+
+def _is_reset(error):
+    return isinstance(getattr(error, "reason", error), ConnectionResetError)
 
 
 def http_get(url, timeout=4):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if (e.headers.get("cf-mitigated") == "challenge"
+                    or b"<title>Just a moment" in e.read(4096)):
+                raise BrowserCheckError() from None
+            raise
+        except OSError as e:
+            # some networks reset a share of connections at random; those fail
+            # in milliseconds, so trying again is cheap and usually works
+            if not _is_reset(e) or time.monotonic() + 0.2 >= deadline:
+                raise
+            time.sleep(0.2)
 
 
 def http_json(url, timeout=6):
@@ -63,6 +94,10 @@ def first_success(fns):
     single dead host multiplies the wait by its own timeout; racing them
     bounds the whole thing to about one timeout, no matter how many hosts.
 
+    Returns [] when at least one host answered with nothing. When none
+    answered, the last error is raised, so dead mirrors are reported as an
+    unavailable source and not as "no results".
+
     Plain daemon threads, not ThreadPoolExecutor: a pool's worker threads
     are joined at interpreter exit even after shutdown(wait=False), so
     returning early here wouldn't stop a slow, still-running mirror from
@@ -72,20 +107,28 @@ def first_success(fns):
 
     def run(fn):
         try:
-            q.put(fn())
-        except Exception:
-            q.put(None)
+            q.put((fn(), None))
+        except Exception as e:
+            q.put((None, e))
 
     for fn in fns:
         threading.Thread(target=run, args=(fn,), daemon=True).start()
 
+    answered, error = not fns, None
     for _ in fns:
         try:
-            result = q.get(timeout=10)
+            result, err = q.get(timeout=10)
         except queue.Empty:
+            error = error or TimeoutError("no mirror answered")
             break
         if result:
             return result
+        if err is None:
+            answered = True
+        elif not isinstance(error, BrowserCheckError):  # the clearest reason
+            error = err
+    if not answered:
+        raise error
     return []
 
 
@@ -137,6 +180,32 @@ def ago(epoch):
     return "just now"
 
 
+def age_from_words(text):
+    """Site ages such as '3 days ago' or '1 Year+' in the ago() format."""
+    text = text.strip().lower()
+    if text.startswith("yesterday"):
+        return "1d ago"
+    if text.startswith("last month"):
+        return "1mo ago"
+    m = re.match(r"(\d+)\s*(min|hour|day|week|month|year)", text)
+    if not m:
+        return "?"
+    n, unit = int(m.group(1)), m.group(2)
+    if unit == "week":
+        n, unit = n * 7, "day"
+    short = {"min": "m", "hour": "h", "day": "d", "month": "mo", "year": "y"}
+    return f"{n}{short[unit]} ago"
+
+
+def iso_epoch(value):
+    """Unix time of an ISO-8601 string, or None."""
+    try:
+        return datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def magnet_from_hash(info_hash, name):
     tr = "&".join("tr=" + urllib.parse.quote(t) for t in TRACKERS)
     return (f"magnet:?xt=urn:btih:{info_hash}"
@@ -167,8 +236,10 @@ def search_apibay(query):
 
 
 def search_yts(query):
-    """YTS.mx — movies, high-quality releases."""
-    data = http_json("https://yts.mx/api/v2/list_movies.json?limit=20&queryterm="
+    """YTS — movies, high-quality releases. This is the API host YTS itself
+    announces; its website domains change often."""
+    data = http_json("https://movies-api.accel.li/api/v2/list_movies.json"
+                     "?limit=20&query_term="
                      + urllib.parse.quote(query))
     out = []
     for m in (data.get("data") or {}).get("movies") or []:
@@ -190,9 +261,28 @@ def search_yts(query):
 
 
 def search_eztv(query):
-    """EZTV — TV episodes."""
-    data = http_json("https://eztvx.to/api/get-torrents?limit=100"
-                     "&search=" + urllib.parse.quote(query))
+    """EZTV — TV episodes, the show's 100 newest releases.
+
+    The API has no text search (it ignores unknown parameters and returns the
+    latest uploads), only a lookup by IMDb id, so TVmaze's free API turns the
+    show name into that id first."""
+    # "severance s02e03 1080p" -> "severance"
+    show = re.split(r"\s+(?:s\d{1,2}(?:e\d{1,3})?|season\s+\d+|\d+x\d+"
+                    r"|\d{3,4}p)\b", query, maxsplit=1, flags=re.I)[0]
+    try:
+        info = http_json("https://api.tvmaze.com/singlesearch/shows?q="
+                         + urllib.parse.quote(show), timeout=3)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # not a TV show
+            return []
+        raise
+    imdb = ((info.get("externals") or {}).get("imdb") or "").lstrip("t")
+    if not imdb:
+        return []
+    data = first_success([
+        lambda h=host: http_json(f"https://{h}/api/get-torrents?limit=100"
+                                 f"&imdb_id={imdb}", timeout=4)
+        for host in MIRRORS_EZTV]) or {}
     out = []
     for t in data.get("torrents") or []:
         magnet = t.get("magnet_url") or ""
@@ -257,21 +347,24 @@ SOURCES = {
 # ------------------------------------------------------- additional sources
 
 def search_solidtorrents(query):
-    """Solid Torrents — JSON API, general purpose."""
-    data = http_json("https://api.solidtorrents.to/v1/search?sort=seeders&q="
-                     + urllib.parse.quote(query))
+    """Solid Torrents — JSON API, general purpose. Now served by Bitsearch."""
+    data = first_success([
+        lambda h=host: http_json(f"https://{h}/api/v1/search?sort=seeders&q="
+                                 + urllib.parse.quote(query))
+        for host in MIRRORS_SOLID]) or {}
     out = []
     for t in (data.get("results") or []):
-        if not t.get("magnet") and not t.get("info_hash_v1"):
+        if not t.get("infohash"):
             continue
-        magnet = t.get("magnet") or magnet_from_hash(t["info_hash_v1"], t["title"])
+        title = _clean_title(t.get("title"))
         out.append({
-            "title": _clean_title(t.get("title", "?")),
+            "title": title,
             "seeders": _int(t.get("seeders")),
-            "size": t.get("size", "?"),
+            "size": human_size(t.get("size")),
             "source": "solid",
-            "age": ago(t.get("updatedAt")),
-            "magnet": magnet,
+            # updatedAt is the last crawl, not the upload, so it is no age
+            "age": ago(iso_epoch(t.get("createdAt"))),
+            "magnet": magnet_from_hash(t["infohash"], title),
         })
     return out
 
@@ -333,50 +426,58 @@ def search_torlock(query):
 
 
 def search_torrentgalaxy(query):
-    """TorrentGalaxy — general purpose, scraped."""
-    page = http_get("https://torrentgalaxy.to/torrents.php?search="
-                    + urllib.parse.quote(query) + "&sort=seeders&order=desc")
-    out = []
-    for m in re.finditer(
-            r'href="/torrent/(\d+)/([^"]+)"[^>]*title="([^"]+)"(.+?)</tr>',
-            page, re.S):
-        _id, _slug, name, rest = m.groups()
-        seed = re.search(
-            r'pen montbold text-success[^>]*>\s*<b[^>]*>([\d,]+)', rest)
-        size = re.search(r'pen montbold[^>]*>\s*<b[^>]*>([\d.]+ [KMG]B)', rest)
-        out.append({
-            "title": _clean_title(name),
-            "seeders": _int(seed.group(1)) if seed else 0,
-            "size": size.group(1) if size else "?",
-            "source": "tgx",
-            "age": "?",
-            "magnet": f"FETCH:https://torrentgalaxy.to/torrent/{_id}/{_slug}",
-        })
-    return out
+    """TorrentGalaxy — general purpose, scraped, magnets inline."""
+    def try_host(host):
+        page = http_get(f"https://{host}/get-posts/keywords:"
+                        + urllib.parse.quote(query, safe=""))
+        if "enable JavaScript to use search" in page:
+            raise BrowserCheckError()
+        out = []
+        for row in re.split(r'<div class="tgxtablerow\b', page)[1:]:
+            t = re.search(r'<a\b[^>]*href="/post-detail/[^>]*>', row)
+            name = t and re.search(r'title="([^"]+)"', t.group(0))
+            m = re.search(r'href="(magnet:\?xt=[^"]+)"', row)
+            if not (name and m):
+                continue
+            size = re.search(r'>\s*([\d.,]+\s*[KMGT]B)\s*<', row)
+            seed = re.search(r'<font[^>]*>\s*(?:<b>)?\s*([\d,]+)', row)
+            out.append({
+                "title": _clean_title(name.group(1)),
+                "seeders": _int(seed.group(1)) if seed else 0,
+                "size": size.group(1).replace(",", "") if size else "?",
+                "source": "tgx",
+                "age": "?",
+                "magnet": html.unescape(m.group(1)),
+            })
+        return out
+    return first_success([lambda h=host: try_host(h) for host in MIRRORS_TGX])
 
 
 def search_limetorrents(query):
-    """LimeTorrents — general purpose, scraped, whichever mirror responds first."""
-    def try_host(host):
-        page = http_get(f"https://{host}/search/"
-                        + urllib.parse.quote(query) + "/1/")
-        out = []
-        for m in re.finditer(
-                r'href="/torrent/(\d+)/([^"]+)"[^>]*title="([^"]+)"'
-                r'.*?<td[^>]*>([\d.]+ [KMGTP]B)</td>\s*<td[^>]*>(\d+)',
-                page, re.S):
-            _id, _slug, name, size, seed = m.groups()
-            out.append({
-                "title": _clean_title(name),
-                "seeders": _int(seed),
-                "size": size,
-                "source": "lime",
-                "age": "?",
-                "magnet": f"FETCH:https://{host}/torrent/{_id}/{_slug}",
-            })
-        return out
-    return first_success([lambda h=host: try_host(h)
-                          for host in ("limetorrents.lol", "limetorrents.pro")])
+    """LimeTorrents — general purpose, scraped. Every row links a .torrent
+    cache by info hash, so the magnet needs no detail page."""
+    page = http_get("https://www.limetorrents.fun/search/all/"
+                    + urllib.parse.quote(query, safe="") + "/seeds/1/")
+    out = []
+    for row in re.split(r"<tr\b", page):
+        # sponsored rows carry no hash
+        h = re.search(r'/torrent/([0-9A-Fa-f]{40})\.torrent', row)
+        t = re.search(r'<a href="/[^"]+-torrent-\d+\.html"[^>]*>(.*?)</a>',
+                      row, re.S)
+        if not (h and t):
+            continue
+        cells = re.findall(r'<td class="tdnormal">([^<]*)', row)
+        seed = re.search(r'<td class="tdseed">([\d,]+)', row)
+        title = _clean_title(re.sub(r"<[^>]+>", "", t.group(1)))
+        out.append({
+            "title": title,
+            "seeders": _int(seed.group(1)) if seed else 0,
+            "size": cells[1].strip() if len(cells) > 1 else "?",
+            "source": "lime",
+            "age": age_from_words(cells[0]) if cells else "?",
+            "magnet": magnet_from_hash(h.group(1), title),
+        })
+    return out
 
 
 def search_knaben(query):

@@ -170,6 +170,51 @@ else
     fail "watchlist launch sent [$(sed -n '1p' "$W/wt.args" 2>/dev/null)] to webtorrent (rc=$RC)"
 fi
 
+# --- 4c. searching, with search.py replaced by a stand-in -----------------
+mkdir -p "$W/app" "$W/home3"
+cp -R bin lib "$W/app/"
+cat > "$W/app/lib/search.py" <<'PY'
+import sys
+print("No results found.", file=sys.stderr)
+PY
+for FLAG in "" -l; do
+    # shellcheck disable=SC2086  # an empty FLAG must vanish
+    RC="$(run env HOME="$W/home3" bash "$W/app/bin/sail" $FLAG zzz </dev/null)"
+    if [ "$RC" -eq 1 ] && grep -q 'no results for zzz' "$W/err"; then
+        ok "a search without results says so (${FLAG:-picker})"
+    else
+        fail "no results ${FLAG:-picker}: rc=$RC err=[$(cat "$W/err")]"
+    fi
+done
+RC="$(run env HOME="$W/home3" MAGNET=junk WT_PID=junk \
+    bash "$W/app/bin/sail" -l zzz </dev/null)"
+if grep -q 'no results for zzz' "$W/err"; then
+    ok "a MAGNET variable in the environment is ignored"
+else
+    fail "environment leaked in: err=[$(cat "$W/err")]"
+fi
+
+# a scraped row (FETCH:) must be resolved and handed on
+cat > "$W/app/lib/search.py" <<'PY'
+def magnet_from_detail(url):
+    return "magnet:?xt=urn:btih:" + "a" * 40
+if __name__ == "__main__":
+    print("0\t99\t1.0GB\t1337x\tDemo\t?\tFETCH:https://example.invalid/x")
+PY
+cat > "$W/fakebin/fzf" <<'FZF'
+#!/usr/bin/env bash
+printf '\n%s\n' "$(head -1)"
+FZF
+rm -f "$W/wt.args"
+RC="$(run env PATH="$W/fakebin:$PATH" HOME="$W/home3" \
+    SAIL_DOWNLOAD_DIR="$W/downloads" SAIL_WT_ARGS="$W/wt.args" \
+    SAIL_WTMOD="$W/no-such-module" bash "$W/app/bin/sail" -d demo </dev/null)"
+if grep -q '^magnet:?xt=urn:btih:aaaa' "$W/wt.args" 2>/dev/null; then
+    ok "a scraped result is resolved to its magnet and opened"
+else
+    fail "scraped result: rc=$RC err=[$(cat "$W/err")]"
+fi
+
 # --- 5. ~ in path overrides expands to $HOME ------------------------------
 awk '/^expand_tilde\(\) \{/ { copy = 1 } copy { print } copy && /^\}/ { exit }' \
     bin/sail > "$W/expand.sh"

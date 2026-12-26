@@ -110,7 +110,7 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
     # fit the peer table to the terminal: 10 fixed lines around it (top rule,
     # 8 content rows, peer header, bottom rule), so a short window loses peer
     # rows instead of scrolling the dashboard
-    rows="$(stty size < /dev/tty 2>/dev/null | cut -d' ' -f1 || true)"
+    rows="$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f1 || true)"
     slots=6
     case "$rows" in
         ''|*[!0-9]*) ;;
@@ -126,6 +126,19 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
     printf '\033[?25l'
     trap 'printf "\033[?25h"' TERM
     while :; do
+        # while streaming, the player is in the foreground and nobody else
+        # notices the server exiting (a stalled swarm, a torrent error):
+        # replace the dashboard with the reason instead of freezing on it
+        if [ "$mode" = "STREAMING" ] && [ -n "${WT_PID:-}" ] \
+           && ! kill -0 "$WT_PID" 2>/dev/null; then
+            [ "$i" -gt 0 ] && printf '\033[%dA\033[J' "$DASH_H"
+            rm -f "$WORK/render.frame"
+            last="$(wt_log_tail 1)"
+            printf '  %sstream stopped: %s%s\n' "$RED" \
+                "$(cutw "${last:-the torrent engine exited}" "$tw")" "$RST"
+            printf '  %squit the player to finish%s\n\033[?25h' "$DIM" "$RST"
+            return 0
+        fi
         # one read of the log yields the newest STATUS + PEERS pair
         last="$( { tail -n 12 "$WORK/wt.log" 2>/dev/null || true; } \
             | awk 'index($0, "STATUS\t") == 1 { s = $0 }
@@ -159,7 +172,7 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
         # stty size < /dev/tty, not tput cols — inside $( ) tput's stdout is
         # a pipe, so it can't ioctl the terminal and falls back to terminfo
         if [ $((i % 10)) -eq 0 ]; then
-            c="$(stty size < /dev/tty 2>/dev/null | cut -d' ' -f2 || true)"
+            c="$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f2 || true)"
             case "$c" in
                 ''|*[!0-9]*) ;;  # keep the last known width
                 *) tw=$(awk -v c="$c" 'BEGIN{ w = 118
@@ -183,7 +196,8 @@ render_status() {  # $1 = STREAMING|DOWNLOADING   $2 = what's fetched   $3 = tor
         # LANG/LC_ALL set), turning the block characters into invalid garbage
         chunk=""; for ((k = 0; k < filled; k++)); do chunk+="$G_FULL"; done
         bar="${GRN}${chunk}"
-        if [ "$rem" -gt 0 ]; then
+        # ASCII has no partial blocks: leave that cell empty, not missing
+        if [ "$rem" -gt 0 ] && [ -n "${PARTS[$((rem))]}" ]; then
             bar+="${GRN}${PARTS[$((rem))]}"
             empty=$(( empty - 1 ))
         fi

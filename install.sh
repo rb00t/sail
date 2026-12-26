@@ -85,7 +85,13 @@ if [ -z "$SELF_DIR" ] || [ ! -f "$SELF_DIR/bin/sail" ]; then
         err "unexpected archive layout (no $TOP/install.sh)"
     fi
     tar -xzf "$TARBALL" -C "$TMP"
-    ( trap 'rm -rf "$TMP"' EXIT; bash "$TMP/$TOP/install.sh" "$@" )
+    # stdin is the pipe this script arrived on. Homebrew's installer refuses to
+    # ask for a password without a terminal, so hand it the real one if any.
+    if [ ! -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
+        ( trap 'rm -rf "$TMP"' EXIT; bash "$TMP/$TOP/install.sh" "$@" < /dev/tty )
+    else
+        ( trap 'rm -rf "$TMP"' EXIT; bash "$TMP/$TOP/install.sh" "$@" )
+    fi
     exit $?
 fi
 

@@ -21,6 +21,10 @@
 
 set -euo pipefail
 
+# these are tested before they are assigned; a same-named variable in the
+# user's environment must not be taken for a magnet link or a pid to kill
+unset MAGNET SEL_TITLE ASK_DIR WT_PID WPID SEARCH_PID RESOLVE_PID RENDER_PID
+
 # ---------- palette (plain when not attached to a terminal or NO_COLOR is
 # set — https://no-color.org; layout glyphs like the progress bar stay) ------
 # On 256-color terminals the semantic slots get gentler hues (soft cyan,
@@ -372,7 +376,8 @@ sail_search_report() {
         printf '  %sdebug:%s\n' "$DIM" "$RST" >&2
         sed 's/^/    /' "$WORK/search.err" >&2
     else
-        grep '^\[sources\]' "$WORK/search.err" 2>/dev/null \
+        # || true: no such line is normal, and must not end sail via set -e
+        { grep '^\[sources\]' "$WORK/search.err" 2>/dev/null || true; } \
             | while IFS= read -r line; do
                   printf '  %s%s%s\n' "$DIM" "$line" "$RST" >&2
               done
@@ -665,7 +670,7 @@ if [[ "$MAGNET" == FETCH:* ]]; then
     # a slow detail page should never read as a hung prompt
     printf '  resolving magnet link ' >&2
     RESOLVED=""
-    RESOLVE_RC=1
+    RESOLVE_RC=0
     i=0
     if [ -t 2 ]; then
         resolve_magnet "${MAGNET#FETCH:}" > "$WORK/resolve.out" &
@@ -737,7 +742,7 @@ fi
 
 # metadata is fetched fresh every time — nothing is cached to disk
 sail_read_meta "$MAGNET"
-sail_videos
+sail_videos "$MODE"
 
 RC=0
 if [ "$MODE" = "stream" ]; then

@@ -69,11 +69,19 @@ sail_read_meta() {
     fi
 }
 
-# list the video files in $WORK/files.tsv: sets VIDS and N_VIDS
+# sail_videos <stream|download>
+#   list the files to offer from $WORK/files.tsv: sets VIDS and N_VIDS.
+#   Videos when there are any; otherwise audio for streaming, and every file
+#   for downloading (an ISO or an album is a perfectly good download).
 sail_videos() {
     VIDS=""
     if [ -s "$WORK/files.tsv" ]; then
         VIDS="$(awk -F'\t' 'tolower($3) ~ /\.(mkv|mp4|avi|mov|webm|m4v|mpg|mpeg|wmv|flv|ts|m2ts|vob)$/' "$WORK/files.tsv")"
+        if [ -z "$VIDS" ] && [ "${1:-}" = "download" ]; then
+            VIDS="$(cat "$WORK/files.tsv")"
+        elif [ -z "$VIDS" ]; then
+            VIDS="$(awk -F'\t' 'tolower($3) ~ /\.(mp3|flac|m4a|m4b|aac|ogg|opus|wav)$/' "$WORK/files.tsv")"
+        fi
     fi
     N_VIDS="$(printf '%s\n' "$VIDS" | { grep -c . || true; })"
 }
@@ -81,6 +89,12 @@ sail_videos() {
 # true when the file list is usable and selective download is available
 sail_can_serve() {
     [ -s "$WORK/files.tsv" ] && [ "${N_VIDS:-0}" -gt 0 ] && [ -n "$WTMOD" ]
+}
+
+# what wt.js itself said last, without its once-a-second status lines
+wt_log_tail() {  # $1 = number of lines
+    { grep -vE '^(PEERS|STATUS|PORT=)' "$WORK/wt.log" 2>/dev/null || true; } \
+        | tail -n "$1"
 }
 
 # ---- file picker ----------------------------------------------------------
@@ -173,7 +187,7 @@ sail_pick_stream_file() {
     if [ "$N_VIDS" -eq 1 ]; then
         VID_IDX="$(printf '%s' "$VIDS" | cut -f1)"
     else
-        printf '  %smultiple video files — pick one%s\n\n' "$BLD" "$RST"
+        printf '  %smultiple files — pick one%s\n\n' "$BLD" "$RST"
         picked="$(pick_video "$VIDS")" || return $?
         VID_IDX="$(printf '%s\n' "$picked" | sed $'s/\x1b\\[[0-9;]*m//g' | grep -E '^[0-9]+\t' | cut -f1 | tr -d ' ')"
         [ -n "$VID_IDX" ] || return 1
@@ -188,7 +202,7 @@ sail_pick_download_files() {
     if [ "$N_VIDS" -eq 1 ]; then
         SEL_IDXS="$(printf '%s' "$VIDS" | cut -f1)"
     else
-        printf '  %spick episodes to download%s\n\n' "$BLD" "$RST"
+        printf '  %spick files to download%s\n\n' "$BLD" "$RST"
         picked="$(pick_video "$VIDS" multi)" || return $?
         SEL_IDXS="$(printf '%s\n' "$picked" | sed $'s/\x1b\\[[0-9;]*m//g' | grep -E '^[0-9]+\t' | cut -f1 | tr -d ' ' | paste -sd, -)"
         [ -n "$SEL_IDXS" ] || return 1
@@ -287,6 +301,8 @@ sail_stream() {
     local vid_idx vid_path sub_match sub_idx sub_torrent_path sub_path=""
     local serve_sel infohash urlpath sub_urlpath sub_basename port="" rc=0
     local stream_url i
+    # column 4 of files.tsv is the path as the stream server expects it
+    url_of() { awk -F'\t' -v i="$1" '$1 == i {print $4}' "$WORK/files.tsv"; }
 
     if ! sail_player; then
         printf '  no supported player found (iina / mpv / vlc)\n' >&2
@@ -297,6 +313,12 @@ sail_stream() {
         printf '  %s%s%s\n\n' "$YLW" "$1" "$RST"
         webtorrent "$magnet" "--$PLAYER" -i
     }
+
+    if [ -s "$WORK/files.tsv" ] && [ "${N_VIDS:-0}" -eq 0 ]; then
+        printf '  nothing to play in this torrent: no video or audio files\n' >&2
+        printf '  %schoose download instead, or use: sail -d%s\n' "$DIM" "$RST" >&2
+        return 1
+    fi
 
     if ! sail_can_serve; then
         FALLBACK_STREAM "couldn't read the file list — falling back to webtorrent's picker"
@@ -357,7 +379,7 @@ sail_stream() {
     # hash is right there in $meta's basename — no json parse, no python
     infohash="${meta##*/}"
     infohash="${infohash%.torrent}"
-    urlpath="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$vid_path")"
+    urlpath="$(url_of "$vid_idx")"
     "${NODE_BIN:-node}" "$LIB_DIR/wt.js" "$WTMOD" serve "$meta" "$WORK/stream" \
         "$serve_sel" "$OPTS_JSON" 0 >"$WORK/wt.log" 2>&1 &
     WT_PID=$!
@@ -384,7 +406,7 @@ sail_stream() {
     # so this is normally near-instant; capped so a slow swarm can never
     # hold up playback for long
     if [ -n "$sub_idx" ]; then
-        sub_urlpath="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$sub_torrent_path")"
+        sub_urlpath="$(url_of "$sub_idx")"
         # keep the original torrent filename locally too — a generic name
         # like "sub.srt" is what IINA's subtitle picker would then show,
         # which is indistinguishable from an unrelated or empty file at a
@@ -431,6 +453,9 @@ sail_stream() {
                   fi ;;
         esac
     } || rc=$?
+    # the server only exits by itself when it failed or the swarm stalled; the
+    # dashboard has already said why (see render_status)
+    if ! kill -0 "$WT_PID" 2>/dev/null; then rc=1; fi
     # player closed — bin/sail's EXIT trap kills the webtorrent server and
     # wipes $WORK (including the streamed video)
     return "$rc"
@@ -488,7 +513,7 @@ sail_download() {
         printf '  %sdownload didn'"'"'t finish cleanly (%s)%s\n' "$RED" "$wt_status" "$RST"
         # wt.log holds the real webtorrent error — show it, don't just exit
         if [ -s "$WORK/wt.log" ]; then
-            tail -3 "$WORK/wt.log" | while IFS= read -r wl; do
+            wt_log_tail 3 | while IFS= read -r wl; do
                 printf '  %s%s%s\n' "$DIM" "$(cutw "$wl" 118)" "$RST"
             done
         fi
