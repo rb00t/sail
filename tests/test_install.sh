@@ -107,5 +107,42 @@ else
     fail "working webtorrent: ran [$(tr '\n' '|' < "$W/log")]"
 fi
 
+# --- the one-line install: piped, no checkout on disk ----------------------
+# curl is a stand-in that serves this tree as the archive of a tag
+P="$(mktemp -d)"
+mkdir -p "$P/bin" "$P/src/sail-9.9.9" "$P/home"
+cp -R bin lib completions install.sh uninstall.sh "$P/src/sail-9.9.9/"
+tar -czf "$P/sail.tgz" -C "$P/src" sail-9.9.9
+cat > "$P/bin/curl" <<'CURL'
+#!/bin/bash
+case "$*" in *refs/heads/*) exit 22 ;; esac
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then cp "$SAIL_TEST_TGZ" "$2"; exit; fi
+    shift
+done
+exit 1
+CURL
+chmod +x "$P/bin/curl"
+SUM="$(shasum -a 256 "$P/sail.tgz" | awk '{print $1}')"
+piped() {  # $1 = expected checksum; output in $P/out, status in rc
+    rc=0
+    (cd "$P" && HOME="$P/home" PATH="$P/bin:$PATH" SAIL_TEST_TGZ="$P/sail.tgz" \
+        SAIL_REF=v9.9.9 SAIL_TARBALL_SHA256="$1" \
+        bash -s -- --dry-run) < install.sh > "$P/out" 2>&1 || rc=$?
+}
+piped "$SUM"
+if [ "$rc" -eq 0 ] && grep -q 'Checksum verified' "$P/out" && grep -q 'Dry run complete' "$P/out"; then
+    ok "piped install unpacks the archive and runs the installer"
+else
+    fail "piped install: rc=$rc out=[$(tail -3 "$P/out")]"
+fi
+piped 0000
+if [ "$rc" -ne 0 ] && grep -q 'checksum mismatch' "$P/out" && ! grep -q 'Dry run' "$P/out"; then
+    ok "piped install stops on a wrong checksum"
+else
+    fail "wrong checksum: rc=$rc out=[$(tail -3 "$P/out")]"
+fi
+rm -rf "$P"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

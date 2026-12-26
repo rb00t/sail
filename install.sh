@@ -63,7 +63,7 @@ if [ -z "$SELF_DIR" ] || [ ! -f "$SELF_DIR/bin/sail" ]; then
     TARBALL="$TMP/sail.tar.gz"
     curl -fsSL \
         "https://github.com/rb00t/sail/archive/refs/heads/$REF.tar.gz" \
-        -o "$TARBALL" \
+        -o "$TARBALL" 2>/dev/null \
         || curl -fsSL \
             "https://github.com/rb00t/sail/archive/refs/tags/$REF.tar.gz" \
             -o "$TARBALL" \
@@ -81,10 +81,10 @@ if [ -z "$SELF_DIR" ] || [ ! -f "$SELF_DIR/bin/sail" ]; then
     tar -tzf "$TARBALL" > "$TMP/archive.list" 2>/dev/null \
         || err "downloaded archive is not a valid tarball."
     TOP="$(awk 'NR == 1 { sub(/\/.*/, ""); print; exit }' "$TMP/archive.list")"
+    tar -xzf "$TARBALL" -C "$TMP" || err "could not unpack the archive."
     if [ -z "$TOP" ] || [ ! -f "$TMP/$TOP/install.sh" ]; then
         err "unexpected archive layout (no $TOP/install.sh)"
     fi
-    tar -xzf "$TARBALL" -C "$TMP"
     # stdin is the pipe this script arrived on. Homebrew's installer refuses to
     # ask for a password without a terminal, so hand it the real one if any.
     if [ ! -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
