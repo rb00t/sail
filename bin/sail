@@ -90,7 +90,7 @@ expand_tilde() {
     fi
 }
 
-SAIL_VERSION="1.7.0"
+SAIL_VERSION="1.7.1"
 DOWNLOAD_DIR="$(expand_tilde "${SAIL_DOWNLOAD_DIR:-${TORRENT_DOWNLOAD_DIR:-$HOME/Downloads/torrents}}")"
 
 usage() {

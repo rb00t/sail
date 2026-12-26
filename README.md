@@ -288,7 +288,7 @@ For a reproducible download, set `SAIL_REF` to a tag and verify it with
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rb00t/sail/main/install.sh \
-  | SAIL_REF=v1.7.0 SAIL_TARBALL_SHA256=<sha256> bash
+  | SAIL_REF=v1.7.1 SAIL_TARBALL_SHA256=<sha256> bash
 ```
 
 Piping the installer is trust-on-first-use; if you would rather inspect it
