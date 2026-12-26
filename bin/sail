@@ -504,13 +504,7 @@ do_search() {
 SORT_MODE="seed" PICK_QUERY="" PICK_POS=1
 pick_result() {
     require_fzf "results picker" || exit 1
-    local NOTICE="" OUT PICK_KEY LINE PICK_ID="" rc lines preview="down,5,wrap,border-top"
-    # a short window needs its lines for the list
-    lines="$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f1 || true)"
-    case "$lines" in
-        ''|*[!0-9]*) ;;
-        *) [ "$lines" -ge 24 ] || preview="hidden" ;;
-    esac
+    local NOTICE="" OUT PICK_KEY LINE PICK_ID="" rc
     while :; do
         # rows are tab-delimited so fzf can hide the internal row id from the
         # display (--with-nth) while the selection still carries it in field
@@ -537,12 +531,9 @@ pick_result() {
         fi
         rc=0
         # --no-sort: a typed filter keeps the order ctrl-t chose
-        # shellcheck disable=SC2016  # the preview is expanded by fzf's shell
-        OUT="$(SAIL_PREVIEW="$LIB_DIR/preview.sh" SAIL_ROWS="$WORK/results" \
-            fzf --ansi --expect=ctrl-x,ctrl-t --print-query --query="$PICK_QUERY" \
+        OUT="$(fzf --ansi --expect=ctrl-x,ctrl-t --print-query --query="$PICK_QUERY" \
               --no-sort --bind="load:pos($PICK_POS)" \
               --delimiter='\t' --with-nth=2,3,4,5,6 \
-              --preview='bash "$SAIL_PREVIEW" {1}' --preview-window="$preview" \
               --header="$(picker_header 'seed  size      source title' \
                   "enter: select  ctrl-x: watchlist  ctrl-t: sort ($(sort_label "$SORT_MODE"))  esc: cancel" "$NOTICE")" \
               --header-first --reverse --height=90% --tabstop=1 \

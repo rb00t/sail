@@ -209,9 +209,7 @@ size → newest; the header shows the current order. `ctrl-x` saves the
 highlighted torrent to the watchlist and reopens the list, so you can save
 several in one pass. `enter` selects; `esc` cancels. Typing filters the list
 without changing its order, and the filter and highlighted row survive `ctrl-t`,
-`ctrl-x` and coming back with `b`. A pane below shows the highlighted result in
-full, including titles too long for the list; it is hidden in windows under 24
-lines.
+`ctrl-x` and coming back with `b`.
 
 After Enter, the mode prompt takes a single key, no Return needed: `s` or
 `enter` streams, `d` downloads, `b` goes back to the list (the results are still

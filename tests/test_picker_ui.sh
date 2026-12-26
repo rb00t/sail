@@ -35,10 +35,11 @@ wait_for() {  # $1 = regex; fails after 10 s
     done
     return 1
 }
+# the pointer is set to @ so that a test can tell which row is highlighted
 start() {  # $1 = window height, $2 = command
     tmux kill-session -t "$SESS" 2>/dev/null || true
     tmux new-session -d -s "$SESS" -x 100 -y "$1" \
-        "env TERM=xterm-256color HOME='$W/home' $2; echo SAIL_EXITED=\$?; sleep 30"
+        "env TERM=xterm-256color FZF_DEFAULT_OPTS=--pointer=@ HOME='$W/home' $2; echo SAIL_EXITED=\$?; sleep 30"
 }
 check() {  # $1 = label, $2 = regex to wait for
     if wait_for "$2"; then ok "$1"; else fail "$1"; fi
@@ -54,23 +55,17 @@ for i, (seed, size, title) in enumerate(rows):
           "magnet:?xt=urn:btih:" + str(i) * 40, sep="\t")
 EOF_PY
 SAIL="SAIL_WLIST='$W/wl.tsv' bash '$W/app/bin/sail' demo"
-CURSOR='(▌|>|▶).*'
 
-# --- 1. preview ------------------------------------------------------------
 start 40 "$SAIL"
-check "the preview describes the highlighted result" '90 seeders +1.0GB +from tpb +added 3d ago'
-send Up
-send -l "long"
-check "the preview shows the end of a long title" 'THE-END'
-send C-u
+check "the picker opens on the best-seeded result" '@ 90 .*Alpha show'
 
-# --- 2. ctrl-t and ctrl-x keep the filter and the row ----------------------
+# --- 1. ctrl-t and ctrl-x keep the filter and the row ----------------------
 send -l "alpha"
 wait_for ' 3/4' || true
 send Down
-wait_for '70 seeders' || true
+wait_for '@ 70 .*Alpha film' || true
 send C-t
-if wait_for 'sort \(size\)' && wait_for '70 seeders' && wait_for ' 3/4'; then
+if wait_for 'sort \(size\)' && wait_for '@ 70 .*Alpha film' && wait_for ' 3/4'; then
     ok "ctrl-t keeps the filter and the highlighted row"
 else
     fail "ctrl-t lost the filter or the row"
@@ -83,7 +78,7 @@ else
     fail "filtered order is [$ORDER], want 5,2,1"
 fi
 send C-x
-if wait_for 'saved to watchlist: Alpha film' && wait_for '70 seeders' && wait_for ' 3/4'; then
+if wait_for 'saved to watchlist: Alpha film' && wait_for '@ 70 .*Alpha film' && wait_for ' 3/4'; then
     ok "ctrl-x keeps the filter and the highlighted row"
 else
     fail "ctrl-x lost the filter or the row"
@@ -91,7 +86,7 @@ fi
 send Enter
 wait_for 'stream, download, or back' || true
 send b
-if wait_for 'sort \(size\)' && wait_for '70 seeders' && wait_for ' 3/4'; then
+if wait_for 'sort \(size\)' && wait_for '@ 70 .*Alpha film' && wait_for ' 3/4'; then
     ok "back returns to the same filter, order and row"
 else
     fail "back lost the place"
@@ -109,16 +104,7 @@ fi
 send Escape
 check "esc exits 0" 'SAIL_EXITED=0'
 
-# --- 3. short windows give their lines to the list -------------------------
-start 18 "$SAIL"
-wait_for 'Beta film' || true
-if ! pane | grep -q 'added 3d ago'; then
-    ok "no preview in a short window"
-else
-    fail "preview shown in a short window"
-fi
-
-# --- 4. the watchlist keeps its place after a removal ----------------------
+# --- 2. the watchlist keeps its place after a removal ----------------------
 for i in 1 2 3; do
     printf 'Entry %s\tmagnet:?xt=urn:btih:%040d\t176000000%s\n' "$i" "$i" "$i"
 done > "$W/wl3.tsv"
@@ -127,14 +113,14 @@ wait_for 'Entry 1' || true
 send Down
 sleep 0.5
 send C-x
-if wait_for 'removed from watchlist: Entry 2' && wait_for "$CURSOR"'Entry 1' \
+if wait_for 'removed from watchlist: Entry 2' && wait_for '@ .*Entry 1' \
    && wait_for '> entry'; then
     ok "removing keeps the filter and moves to the next entry"
 else
     fail "watchlist removal lost the place"
 fi
 
-# --- 5. sources screen -----------------------------------------------------
+# --- 3. sources screen -----------------------------------------------------
 CONF="$W/sources.conf"
 SRC="SAIL_SOURCES='$CONF' bash bin/sail sources"
 start 40 "$SRC"
